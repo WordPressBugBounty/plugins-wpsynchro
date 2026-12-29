@@ -14,8 +14,45 @@ class Compatibility
 
     public function __construct()
     {
+        // Checked here, so it also applies to older copies of the MU plugin that have not been updated yet
+        if (!self::isWPSynchroRequest()) {
+            return;
+        }
         define('WPSYNCHRO_MU_COMPATIBILITY_LOADED', true);
         $this->init();
+    }
+
+    /**
+     *  Check that the current request is one that WP Synchro will handle itself, so it is safe to disable other plugins
+     */
+    public static function isWPSynchroRequest()
+    {
+        $request_uri = $_SERVER['REQUEST_URI'] ?? '';
+
+        // Only the site front page, as pages such as wp-login.php must keep all plugins loaded
+        // parse_url() can not be used for the path, as it reads "//wp-login.php/" as a host followed by the path "/"
+        $home_path = parse_url(home_url('/'), PHP_URL_PATH) ?: '/';
+        if (explode('?', $request_uri, 2)[0] !== $home_path) {
+            return false;
+        }
+
+        // The REST API can also be reached through the front page
+        if (isset($_GET['rest_route']) || isset($_POST['rest_route'])) {
+            return false;
+        }
+
+        // Only actions known by LoadAPI, as it ends the request before WordPress can do anything else with it
+        $query = strval(parse_url($request_uri, PHP_URL_QUERY));
+        if (strpos($query, 'action=wpsynchro') === false) {
+            return false;
+        }
+        parse_str($query, $query_parsed);
+        $action = $query_parsed['action'] ?? null;
+
+        // No autoloader is available when called from the MU plugin
+        require_once dirname(__DIR__, 2) . '/API/LoadAPI.php';
+
+        return is_string($action) && array_key_exists($action, (new \WPSynchro\API\LoadAPI())->getEndpoints());
     }
 
     /**

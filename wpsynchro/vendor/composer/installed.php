@@ -3,7 +3,7 @@
         'name' => 'daev/wpsynchro',
         'pretty_version' => 'dev-master',
         'version' => 'dev-master',
-        'reference' => '1daf4b74d42b1a4e1d4e9f458ebde4c821421dc3',
+        'reference' => '3fb341ce833c6510b183157ad3bc4ad3438714ef',
         'type' => 'wordpress-plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -13,7 +13,7 @@
         'daev/wpsynchro' => array(
             'pretty_version' => 'dev-master',
             'version' => 'dev-master',
-            'reference' => '1daf4b74d42b1a4e1d4e9f458ebde4c821421dc3',
+            'reference' => '3fb341ce833c6510b183157ad3bc4ad3438714ef',
             'type' => 'wordpress-plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

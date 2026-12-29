@@ -3,8 +3,8 @@ Contributors: wpsynchro
 Donate link: https://daev.tech/wpsynchro/?utm_source=wordpress.org&utm_medium=referral&utm_campaign=donate
 Tags: migrate, clone, files, database, migration, backup, sync, staging, development, wordpress migration, site migration, move wordpress, transfer wordpress
 Requires at least: 5.8
-Tested up to: 7.1
-Stable tag: 1.16.2
+Tested up to: 7.2
+Stable tag: 1.16.3
 Requires PHP: 7.4
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0
@@ -105,6 +105,10 @@ Contact us at <support@daev.tech>.
 For detailed documentation and support, visit [WP Synchro Documentation](https://daev.tech/wpsynchro/docs).
 
 == Changelog ==
+
+= 1.16.3 =
+ * Hotfix: Fix that the MU plugin was not loading on sites installed in a subdirectory
+ * Hotfix: Improve security of the MU plugin, so other plugins are only disabled on requests handled by WP Synchro
 
 = 1.16.2 =
  * Hotfix: Fix CVE-2026-41558, which allowed for authentication bypass on pages, such as wp-login.php supplied by other plugins (such as 2fa plugins)
