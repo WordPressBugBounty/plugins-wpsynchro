@@ -4,7 +4,7 @@ Donate link: https://daev.tech/wpsynchro/?utm_source=wordpress.org&utm_medium=re
 Tags: migrate, clone, files, database, migration, backup, sync, staging, development, wordpress migration, site migration, move wordpress, transfer wordpress
 Requires at least: 5.8
 Tested up to: 7.2
-Stable tag: 1.16.3
+Stable tag: 1.17.0
 Requires PHP: 7.4
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0
@@ -20,6 +20,7 @@ Easily migrate, clone, backup, and synchronize your WordPress site, including da
 **Key Features (Free):**
 * One-click WordPress database migration (pull/push)
 * Search/replace in database data (supports serialized data)
+* Local database search/replace with case-sensitive rules, dry runs, and live before-and-after previews
 * Handles migration of database table prefixes between sites
 * Database backup before migration
 * Select specific database tables or migrate all
@@ -105,6 +106,34 @@ Contact us at <support@daev.tech>.
 For detailed documentation and support, visit [WP Synchro Documentation](https://daev.tech/wpsynchro/docs).
 
 == Changelog ==
+
+= 1.17.0 =
+ * Security: Reject pull-only tokens for file cleanup and limit deletion to locations approved on the destination site.
+ * Security: Reject pull-only tokens for database backup writes and restrict backup files to the plugin's backup directory.
+ * Security: Display migration diagnostics as text so markup from remote sites cannot run in the admin log viewer.
+ * Feature: Export migration settings as copyable JSON and import them as a new, unscheduled migration from the Migrations overview.
+ * Feature: Search and replace text in the local database without running a migration. Select tables, reorder case-sensitive or case-insensitive rules, and see before-and-after values inline during a dry or live run.
+ * Improvement: Updated the admin UI's JavaScript dependencies and switched frontend builds to Vite.
+ * Improvement: Tables with composite, text, UUID, binary or unique keys are now read by key, so inserted and deleted rows no longer shift the other rows during transfer. A warning is shown for tables without a usable key
+ * Bugfix: Limited the deactivation feedback dialog to 600px wide.
+ * Bugfix: WordPress can now check the plugin's WordPress 5.8 and PHP 7.4 minimum requirements before activation.
+ * Bugfix: Retrying a file-index request after a dropped connection no longer skips the entire batch.
+ * Bugfix: File transfers no longer stall on a very small PHP request limit or silently complete when a partially copied source file can no longer be read.
+ * Bugfix: Failed migrations release the remote transfer slot when reachable, and optional cache cleanup failures are reported as warnings.
+ * Bugfix: Optional usage reporting no longer waits for a response before starting a migration.
+ * Bugfix: Compatibility mode keeps WP Synchro loaded when it is network-activated on WordPress Multisite.
+ * Bugfix: File cleanup preserves excluded files inside target-only folders and reports deletion failures instead of marking them complete.
+ * Bugfix: Database finalization keeps failed steps pending and no longer drops a live table if its replacement is missing.
+ * Bugfix: Empty responses and hosting error pages are reported instead of being mistaken for successful migration requests.
+ * Bugfix: A temporary connection or proxy failure no longer aborts a migration when the request retry succeeds.
+ * Bugfix: Retrying a file transfer no longer duplicates file chunks, and empty files correctly replace existing content.
+ * Bugfix: Fixed that rows with a zero or negative primary key were not transferred
+ * Bugfix: Fixed that database backup could repeat the same rows, if a table grew during the backup
+ * Bugfix: Preserve saved migrations and replacement rules when upgrading older database versions
+ * Bugfix: Fixed collation adaptation for MariaDB versions before 11.4.5
+ * Bugfix: Migrations from MariaDB to MySQL now adapt the default UCA 14 collations for three- and four-byte UTF-8 tables and views.
+ * Bugfix: Database views now follow table prefix changes and adapt known collations for the target database
+ * Bugfix: Fixed database migration and backup of tables with unsupported column types, such as UUID, INET, VECTOR and GEOMCOLLECTION
 
 = 1.16.3 =
  * Hotfix: Fix that the MU plugin was not loading on sites installed in a subdirectory

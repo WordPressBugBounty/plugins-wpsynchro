@@ -8,6 +8,7 @@ namespace WPSynchro\API;
 
 use WPSynchro\Migration\Migration;
 use WPSynchro\Migration\MigrationFactory;
+use WPSynchro\Migration\MigrationJson;
 use WPSynchro\Schedule\ScheduleFactory;
 use WPSynchro\Utilities\CommonFunctions;
 use WPSynchro\Files\Location;
@@ -24,34 +25,36 @@ class SaveMigration extends WPSynchroService
 
         // Extract parameters
         $body = $this->getRequestBody();
-        $parameters = json_decode($body);
-
-        // If json is invalid for some reason
-        if (is_null($parameters)) {
-            \http_response_code(400);
-            return;
-        }
-
-        // We can receive migration data from the wizard or from the advanced add/edit page, so we need to map it to a Migration object
-        if (isset($parameters->type) && $parameters->type === "simple") {
-            // Simple migration from the wizard
-            $migration = $this->mapFromWizard($parameters);
+        $is_import = ($_GET['import'] ?? '') === 'json';
+        if ($is_import) {
+            try {
+                $migration = MigrationJson::decode($body);
+            } catch (\InvalidArgumentException $exception) {
+                \http_response_code(400);
+                echo wp_json_encode(['error' => $exception->getMessage()]);
+                return;
+            }
         } else {
-            // Advanced migration from the add/edit page
-            $migration = Migration::map($parameters);
+            $migration = $this->mapFromRequest($body);
+            if ($migration === null) {
+                \http_response_code(400);
+                return;
+            }
+            $migration->sanitize();
         }
-
 
         if (strlen($migration->id) == 0) {
             $migration->id = uniqid();
         }
 
-        // Sanitize
-        $migration->sanitize();
-
         // Save
         $migration_factory = MigrationFactory::getInstance();
-        $migration_factory->addMigration($migration);
+        $saved = $migration_factory->addMigration($migration);
+        if ($is_import && !$saved) {
+            \http_response_code(500);
+            echo wp_json_encode(['error' => __("Could not save the imported migration. Try again.", "wpsynchro")]);
+            return;
+        }
 
 
         // Update all the scheduled migrations according to our migrations
@@ -61,8 +64,21 @@ class SaveMigration extends WPSynchroService
             $schedule_factory->synchronizeWithMigrations($all_migrations);
         }
 
-        // Return the sanitized version
-        echo json_encode($migration);
+        // The editor needs the sanitized settings, but the importer only needs confirmation.
+        echo $is_import ? wp_json_encode(['id' => $migration->id]) : json_encode($migration);
+    }
+
+    private function mapFromRequest(string $body): ?Migration
+    {
+        $parameters = json_decode($body);
+        if (!is_object($parameters)) {
+            return null;
+        }
+        if (($parameters->type ?? '') === 'simple') {
+            return $this->mapFromWizard($parameters);
+        }
+
+        return Migration::map($parameters);
     }
 
     private function mapFromWizard(object $parameters): Migration

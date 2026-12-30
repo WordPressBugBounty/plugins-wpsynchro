@@ -61,7 +61,7 @@ class Compatibility
     public function init()
     {
         add_filter('option_active_plugins', [$this, 'handlePlugins']);
-        add_filter('site_option_active_sitewide_plugins', [$this, 'handlePlugins']);
+        add_filter('site_option_active_sitewide_plugins', [$this, 'handleNetworkPlugins']);
         add_filter('stylesheet_directory', [$this, 'handleTheme']);
         add_filter('template_directory', [$this, 'handleTheme']);
     }
@@ -81,6 +81,14 @@ class Compatibility
             }
         }
         return $plugins;
+    }
+
+    /**
+     * Network activation stores plugin paths as keys and timestamps as values.
+     */
+    public function handleNetworkPlugins($plugins)
+    {
+        return is_array($plugins) ? array_intersect_key($plugins, array_flip($this->accepted_plugins_list)) : $plugins;
     }
 
     /**

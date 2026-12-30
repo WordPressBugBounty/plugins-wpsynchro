@@ -2,6 +2,7 @@
 
 namespace WPSynchro\Masterdata;
 
+use WPSynchro\Database\DatabaseHelperFunctions;
 use WPSynchro\Database\DatabaseSync;
 use WPSynchro\Migration\MigrationController;
 use WPSynchro\Transport\Destination;
@@ -127,19 +128,29 @@ class MasterdataSync
      */
     public function checkMigrationCompatibility()
     {
-        // Database migration checks
-        if ($this->migration->sync_database) {
-            // Make sure no tables using "json" column type is migrated to a pre 5.7 version.
-            foreach ($this->job->from_dbmasterdata as $table) {
-                if (version_compare($this->job->to_sql_version, '5.7', '<')) {
-                    if ($table->column_types->isColumnTypeUsed('json')) {
-                        $this->job->errors[] = sprintf(
-                            __('The database table "%s" is not supported on the target database version (%s) and therefore it can not be migrated. To fix this error, either exclude the table from migration or upgrade the target database to a newer version.', 'wpsynchro'),
-                            $table->name,
-                            $this->job->to_sql_version
-                        );
-                    }
-                }
+        if (!$this->migration->sync_database) {
+            return;
+        }
+
+        $database_version = DatabaseHelperFunctions::parseServerVersion($this->job->to_sql_version ?? null);
+        if ($database_version === null) {
+            $this->job->errors[] = __('WP Synchro could not determine the target database server version.', 'wpsynchro');
+            return;
+        }
+
+        // MariaDB introduced the JSON column type alias in 10.2.7.
+        $minimum_version = $database_version['engine'] === 'MariaDB' ? '10.2.7' : '5.7';
+        if (version_compare($database_version['version'], $minimum_version, '>=')) {
+            return;
+        }
+
+        foreach ($this->job->from_dbmasterdata as $table) {
+            if ($table->column_types->isColumnTypeUsed('json')) {
+                $this->job->errors[] = sprintf(
+                    __('The database table "%s" is not supported on the target database version (%s) and therefore it can not be migrated. To fix this error, either exclude the table from migration or upgrade the target database to a newer version.', 'wpsynchro'),
+                    $table->name,
+                    $this->job->to_sql_version
+                );
             }
         }
     }
@@ -163,6 +174,7 @@ class MasterdataSync
                 "_max_post_size" => "max_post_size",
                 "_memory_limit" => "memory_limit",
                 "_sql_version" => "sql_version",
+                "_database_name" => "database_name",
                 "_plugin_version" => "plugin_version",
                 "_wp_version" => "wp_version",
                 "_mu_plugin_enabled" => "mu_plugin_enabled",

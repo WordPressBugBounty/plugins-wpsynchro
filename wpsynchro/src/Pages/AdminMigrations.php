@@ -144,6 +144,7 @@ class AdminMigrations
             "runSyncNonce" => $run_migration_nonce,
             'deleteMigrationNonce' => $delete_migration_nonce,
             'duplicateMigrationNonce' => $duplicate_migration_nonce,
+            'importMigrationNonce' => wp_create_nonce('wpsynchro-addedit'),
             'home_url' => trailingslashit(get_home_url()),
             "AddEditUrl" => admin_url('admin.php?page=wpsynchro_addedit'),
             "compatErrors" => $compat_errors,

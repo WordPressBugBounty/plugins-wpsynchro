@@ -34,12 +34,11 @@ class GetFiles extends WPSynchroService
         $filesync_added = [];
         foreach ($files as $file) {
             $more_space = $remotetransport->addFiledata($file);
-            $filesync_added[] = $file;
-
             // If it could not be added, probably due to hitting max size, break off
             if ($more_space === false) {
                 break;
             }
+            $filesync_added[] = $file;
         }
 
         // Return the result

@@ -2,6 +2,8 @@
 
 namespace WPSynchro\Utilities;
 
+use WPSynchro\Database\DatabaseHelperFunctions;
+
 /**
  * Class for common functions
  */
@@ -31,21 +33,25 @@ class CommonFunctions
         $errors = [];
 
         // Check PHP version
-        $required_php_version = "7.2";
+        $required_php_version = "7.4";
         if (version_compare(PHP_VERSION, $required_php_version, '<')) {
             // @codeCoverageIgnoreStart
             $errors[] = sprintf(__("WP Synchro requires PHP version %s or higher - Please update your PHP", "wpsynchro"), $required_php_version);
             // @codeCoverageIgnoreEnd
         }
 
-        // Check MySQL version
+        // Check database server version
         global $wpdb;
-        $required_mysql_version = "5.7";
-        $mysqlversion = $wpdb->get_var("SELECT VERSION()");
-        if (version_compare($mysqlversion, $required_mysql_version, '<')) {
-            // @codeCoverageIgnoreStart
-            $errors[] = sprintf(__("WP Synchro requires MySQL version %s or higher - Please update your MySQL", "wpsynchro"), $required_mysql_version);
-            // @codeCoverageIgnoreEnd
+        $database_version = DatabaseHelperFunctions::parseServerVersion($wpdb->get_var("SELECT VERSION()"));
+        if ($database_version === null) {
+            $errors[] = __('WP Synchro could not determine the database server version.', 'wpsynchro');
+        } else {
+            $engine = $database_version['engine'];
+            $minimum_version = $engine === 'MariaDB' ? '10.0' : '5.7';
+            if (version_compare($database_version['version'], $minimum_version, '<')) {
+                /* translators: 1: Database engine name, 2: Minimum required version. */
+                $errors[] = sprintf(__('WP Synchro requires %1$s version %2$s or higher. Please update your database server.', 'wpsynchro'), $engine, $minimum_version);
+            }
         }
 
         // Check WP version

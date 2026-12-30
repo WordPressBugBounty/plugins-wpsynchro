@@ -67,7 +67,7 @@ class Destination
      */
     public function getmigration()
     {
-        return $this->getmigration();
+        return $this->migration;
     }
 
     /**

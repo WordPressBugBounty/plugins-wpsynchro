@@ -2,6 +2,7 @@
 
 namespace WPSynchro\Database;
 
+use WPSynchro\API\MasterData;
 use WPSynchro\Database\Exception\SerializedStringException;
 use WPSynchro\Migration\MigrationController;
 use WPSynchro\Transport\Destination;
@@ -131,6 +132,14 @@ class DatabaseSync
         if (!$this->job->db_first_run_setup) {
             $this->createTablesOnRemoteDatabase();
             $this->job->db_first_run_setup = true;
+
+            $paging_warning = DatabaseHelperFunctions::getUnstablePagingWarning($this->job->from_dbmasterdata);
+            if ($paging_warning !== null) {
+                // translators: %s is the warning about tables without a usable key.
+                $paging_warning = sprintf(__('Source migration: %s', 'wpsynchro'), $paging_warning);
+                $this->logger->log('WARNING', $paging_warning);
+                $this->job->warnings[] = $paging_warning;
+            }
         }
     }
 
@@ -208,8 +217,9 @@ class DatabaseSync
         $data_result_from_db = $database_helper_functions->getDataFromDB(
             $table->name,
             $table->getColumnNames(),
-            $table->primary_key_column,
-            $table->last_primary_key,
+            $table->cursor_key_name,
+            $table->cursor_columns,
+            $table->cursor,
             $table->completed_rows,
             $this->job->db_throttle_table_response_size,
             $calculated_inital_rows_per_request,
@@ -217,6 +227,7 @@ class DatabaseSync
         );
 
         $rows_fetched = count($data_result_from_db->data);
+        $table->cursor = $data_result_from_db->cursor;
 
         // If there is no more rows, mark it as completed
         if (!$data_result_from_db->has_more_rows_in_table) {
@@ -306,8 +317,9 @@ class DatabaseSync
 
         $body = new \stdClass();
         $body->table = $table->name;
-        $body->last_primary_key = $table->last_primary_key;
-        $body->primary_key_column = $table->primary_key_column;
+        $body->cursor_key_name = $table->cursor_key_name;
+        $body->cursor_columns = $table->cursor_columns;
+        $body->cursor = $table->cursor;
         $body->completed_rows = $table->completed_rows;
         $body->max_response_size = $this->job->db_throttle_table_response_size;
         $body->type = $this->migration->type;
@@ -330,6 +342,7 @@ class DatabaseSync
             $rows_fetched = 0;
         }
         $this->logger->log('DEBUG', 'Got rows: ' . $rows_fetched);
+        $table->cursor = $remote_result->cursor;
 
         if (!$remote_result->has_more_rows_in_table) {
             $this->logger->log('INFO', 'Marking table: ' . $table->name . ' as completed');
@@ -360,11 +373,15 @@ class DatabaseSync
      */
     public function generateSQLInserts(&$table, &$rows, $max_packet_length)
     {
+        // Jobs saved by older versions classified fixed-point columns as strings.
+        if (!$table->column_types->fixed_point_columns_are_numeric && !empty($table->create_table)) {
+            $table->column_types = (new MasterData())->extractColumnsTypeFromSQLCreate($table->create_table);
+        }
+
         $insert_buffer = '';
         $insert_buffer_length = 0;
         $insert_count = 0;
         $insert_count_max = 998;    // Max 1000 inserts per statement, limit in mysql (minus a few such as foreign key check)
-        $last_primary_key = 0;
         $inserts_array = [];
 
         $sql_insert_prefix = function ($temp_tablename, $col_and_val) {
@@ -393,10 +410,6 @@ class DatabaseSync
             $temp_insert_add = '(';
             $error_during_column_handling = false;
             foreach ($col_and_val as $col => $val) {
-                if ($col == $table->primary_key_column) {
-                    $last_primary_key = $val;
-                }
-
                 // Handle NULL values
                 if (is_null($val)) {
                     $temp_insert_add .= 'NULL,';
@@ -416,11 +429,11 @@ class DatabaseSync
                     }
                     $temp_insert_add .= "'" . $this->escape($val) . "',";
                 } elseif ($table->column_types->isNumeric($col)) {
-                    // Handle numeric values
-                    if (strpos($val, 'e') > -1 || strpos($val, 'E') > -1) {
-                        $temp_insert_add .= "'" . $this->escape($val) . "',";
+                    // Emit plain numeric literals verbatim and preserve quoted scientific notation.
+                    if (preg_match('/\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\z/', $val)) {
+                        $temp_insert_add .= $val . ',';
                     } else {
-                        $temp_insert_add .= $this->escape($val) . ',';
+                        $temp_insert_add .= "'" . $this->escape($val) . "',";
                     }
                 } elseif ($table->column_types->isBinary($col)) {
                     // Handle binary values
@@ -443,6 +456,24 @@ class DatabaseSync
                 } elseif ($table->column_types->isBit($col)) {
                     // Handle bit values
                     $temp_insert_add .= "b'" . decbin($val) . "',";
+                } else {
+                    // Handle unknown/custom column types, which are copied without search/replace
+                    $val_length = strlen($val);
+                    $available_memory = $this->job->masterdata_max_memory_limit_bytes;
+                    if ($available_memory > 0 && $val_length * 4 > $available_memory) {
+                        $warningsmsg = sprintf(__('Large row with unknown column type ignored from table: %s - Size of value: %d - Max size %d bytes - Increase memory limit on server', 'wpsynchro'), $table->name, $val_length, $available_memory);
+                        $this->logger->log('WARNING', $warningsmsg);
+                        $this->job->warnings[] = $warningsmsg;
+                        $error_during_column_handling = true;
+                        break;
+                    }
+                    $this->warnIfSearchReplaceSkipped($table->name, $col, $val);
+                    // Text is quoted, as ex. UUID types would read a hex literal as raw bytes. Binary data is hex encoded
+                    if (preg_match('//u', $val)) {
+                        $temp_insert_add .= "'" . $this->escape($val) . "',";
+                    } else {
+                        $temp_insert_add .= '0x' . bin2hex($val) . ',';
+                    }
                 }
             }
 
@@ -480,9 +511,25 @@ class DatabaseSync
             $inserts_array[] = $insert_buffer;
         }
 
-        $table->last_primary_key = $last_primary_key;
-
         return $inserts_array;
+    }
+
+    /**
+     * Warn once per column, if a value left untouched contains something that should have been replaced
+     */
+    private function warnIfSearchReplaceSkipped($table_name, $column, $value)
+    {
+        foreach ($this->job->db_search_replaces as $replaces) {
+            if (strlen($replaces->from) > 0 && strpos($value, $replaces->from) !== false) {
+                // translators: %1$s is replaced with column name, %2$s with table name
+                $warningsmsg = sprintf(__('Search/replace was not applied to column %1$s in table %2$s, as the column type is not supported', 'wpsynchro'), $column, $table_name);
+                if (!in_array($warningsmsg, $this->job->warnings)) {
+                    $this->logger->log('WARNING', $warningsmsg);
+                    $this->job->warnings[] = $warningsmsg;
+                }
+                return;
+            }
+        }
     }
 
     /**
@@ -499,18 +546,10 @@ class DatabaseSync
      */
     public function handleSearchReplace(&$data)
     {
-        // Check data type
-        if (is_serialized($data)) {
-            try {
-                $this->serialized_string_handler->searchReplaceSerialized($data, $this->job->db_search_replaces);
-            } catch (SerializedStringException $ex) {
-                $this->logger->log('ERROR', $ex->getMessage(), $ex->data);
-            }
-        } else {
-            // Its just plain data, so simple fixy fixy
-            foreach ($this->job->db_search_replaces as $replaces) {
-                $data = str_replace($replaces->from, $replaces->to, $data);
-            }
+        try {
+            $this->serialized_string_handler->searchReplaceValue($data, $this->job->db_search_replaces);
+        } catch (SerializedStringException $ex) {
+            $this->logger->log('ERROR', $ex->getMessage(), $ex->data);
         }
     }
 
@@ -599,22 +638,18 @@ class DatabaseSync
             return 'KEY `' . uniqid() . '`';
         }, $create);
 
-        // utf8mb4_0900_ai_ci collation is only from mysql 8
-        if (stripos($create, 'utf8mb4_0900_ai_ci') !== false) {
-            // utf8mb4_0900_ai_ci is only for MySQL 8
-            if (version_compare($to_db_version, '8', '<')) {
-                $create = str_replace("utf8mb4_0900_ai_ci", "utf8mb4_unicode_520_ci", $create);
-            }
+        $fallbacks = DatabaseHelperFunctions::getCollationFallbacks($to_db_version);
+        if ($fallbacks === []) {
+            return $create;
         }
 
-        // Changes according to MySQL version
-        if (version_compare($to_db_version, '5.5', '>=') && version_compare($to_db_version, '5.6', '<')) {  // MySQL
-            $create = str_replace("utf8mb4_unicode_520_ci", "utf8mb4_unicode_ci", $create);
-        } elseif (version_compare($to_db_version, '10.1', '>=') && version_compare($to_db_version, '10.2', '<')) {   // MariaDB
-            $create = str_replace("utf8mb4_unicode_520_ci", "utf8mb4_unicode_ci", $create);
-        }
-
-        return $create;
+        // Skip quoted defaults, identifiers and comments; only replace a collation after COLLATE.
+        $pattern = <<<'SQL'
+~(?:`(?:``|[^`])*`|'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*"|/\*.*?\*/|\#[^\r\n]*|--(?=\s)[^\r\n]*)(*SKIP)(*F)|(?<![\w$])(COLLATE(?:\s*=\s*|\s+))(['"`]?)(\w+)\2(?![\w$])~is
+SQL;
+        return preg_replace_callback($pattern, static function (array $match) use ($fallbacks): string {
+            return $match[1] . $match[2] . DatabaseHelperFunctions::adaptCollation($match[3], $fallbacks) . $match[2];
+        }, $create);
     }
 
     /**

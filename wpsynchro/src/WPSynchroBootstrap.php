@@ -3,6 +3,8 @@
 namespace WPSynchro;
 
 use WPSynchro\API\LoadAPI;
+use WPSynchro\API\LocalSearchReplaceAPI;
+use WPSynchro\Pages\AdminSearchReplace;
 use WPSynchro\Utilities\Upgrade\DatabaseUpgrade;
 use WPSynchro\Updater\PluginUpdater;
 use WPSynchro\CLI\WPCLICommand;
@@ -144,6 +146,10 @@ class WPSynchroBootstrap
                 add_menu_page('WP Synchro', 'WP Synchro', 'manage_options', 'wpsynchro_menu', [__NAMESPACE__ . '\\Pages\AdminMigrations', 'render'], 'dashicons-update', 76);
 
                 add_submenu_page('wpsynchro_menu', __('Migrations', 'wpsynchro'), __('Migrations', 'wpsynchro'), 'manage_options', 'wpsynchro_menu', [__NAMESPACE__ . '\\Pages\AdminMigrations', 'render']);
+                if (LocalSearchReplaceAPI::canUse()) {
+                    $title = __('Search/Replace', 'wpsynchro');
+                    add_submenu_page('wpsynchro_menu', $title, $title, 'manage_options', 'wpsynchro_search_replace', [AdminSearchReplace::class, 'render']);
+                }
                 add_submenu_page('wpsynchro_menu', __('Logs', 'wpsynchro'), __('Logs', 'wpsynchro'), 'manage_options', 'wpsynchro_log', [new \WPSynchro\Pages\AdminLog(), 'render']);
                 add_submenu_page('wpsynchro_menu', __('Setup', 'wpsynchro'), __('Setup', 'wpsynchro'), 'manage_options', 'wpsynchro_setup', [__NAMESPACE__ . '\\Pages\AdminSetup', 'render']);
                 if (CommonFunctions::isPremiumVersion()) {

@@ -3,7 +3,9 @@
   Plugin Name: WP Synchro FREE
   Plugin URI: https://daev.tech/wpsynchro
   Description: Professional migration plugin for WordPress - Migration of database and files made easy
-  Version: 1.16.3
+  Version: 1.17.0
+  Requires at least: 5.8
+  Requires PHP: 7.4
   Author: DAEV.tech
   Author URI: https://daev.tech
   Domain Path: /languages
@@ -34,7 +36,7 @@ if (!defined('ABSPATH')) {
     exit;
 } // Exit if accessed directly
 
-define('WPSYNCHRO_VERSION', '1.16.3');
+define('WPSYNCHRO_VERSION', '1.17.0');
 define('WPSYNCHRO_DB_VERSION', '10');
 define('WPSYNCHRO_NEWEST_MU_COMPATIBILITY_VERSION', '1.0.7');
 

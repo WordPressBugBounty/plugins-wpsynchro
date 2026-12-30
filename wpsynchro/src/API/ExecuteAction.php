@@ -35,10 +35,10 @@ class ExecuteAction extends WPSynchroService
 
         if (in_array("releasetransfertoken", $data)) {
             TransferToken::releaseTransfer($_REQUEST['token'] ?? '');
+        } else {
+            // Clear site transients after migration, not when merely freeing a stopped transfer.
+            (new ClearTransients())->doAction([]);
         }
-
-        // Clear site transients, always, to prevent wrong data in transients after transfer
-        (new ClearTransients())->doAction([]);
 
         // Return
         $returnresult = new ReturnResult();

@@ -170,27 +170,27 @@ class AdminLog
             echo '<h3>Licensing:</h3>';
             if (CommonFunctions::isPremiumVersion()) {
                 $licensing = new Licensing();
-                echo '<pre>';
-                print_r($licensing->getLicenseState());
-                echo '</pre>';
+                $this->renderDiagnostic(print_r($licensing->getLicenseState(), true));
             } else {
                 echo "<p>License key: FREE version</p>";
             }
 
             echo '<h3>Log:</h3>';
-            echo '<pre>';
-            echo $logcontents;
-            echo '</pre>';
+            $this->renderDiagnostic((string) $logcontents);
 
             echo '<h3>Migration object:</h3>';
-            echo '<pre>';
-            print_r($migration_obj);
-            echo '</pre>';
+            $this->renderDiagnostic(print_r($migration_obj, true));
 
             echo '<h3>Job object:</h3>';
-            echo '<pre>';
-            print_r($job_obj);
-            echo '</pre>';
+            $this->renderDiagnostic(print_r($job_obj, true));
         }
+    }
+
+    private function renderDiagnostic(string $text): void
+    {
+        // Keep the rest of the diagnostic readable if a response excerpt contains invalid bytes.
+        echo '<pre>';
+        echo htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, get_option('blog_charset', 'UTF-8'), false);
+        echo '</pre>';
     }
 }

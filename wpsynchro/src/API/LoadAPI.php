@@ -138,6 +138,18 @@ class LoadAPI
                 },
                 'class' => '\WPSynchro\API\Status',
             ],
+            'wpsynchro_search_replace_start' => [
+                'check_permission' => [LocalSearchReplaceAPI::class, 'canAccessRequest'],
+                'class' => function () {
+                    (new LocalSearchReplaceAPI('start'))->service();
+                },
+            ],
+            'wpsynchro_search_replace_status' => [
+                'check_permission' => [LocalSearchReplaceAPI::class, 'canAccessRequest'],
+                'class' => function () {
+                    (new LocalSearchReplaceAPI('status'))->service();
+                },
+            ],
             'wpsynchro_run_status_file_changed_get' => [
                 'check_permission' => true,
                 'class' => function () {
@@ -208,8 +220,8 @@ class LoadAPI
                         $permission_check_result = $this->permissionCheck($token);
                     }
                     if ($permission_check_result != true) {
-                        echo "<div class='notice wpsynchro-notice notice-error'><p>" . __('You do not have access to this service or security token is no longer valid - Go back and try again.', 'wpsynchro') . '</p></div>';
                         http_response_code(401);
+                        echo "<div class='notice wpsynchro-notice notice-error'><p>" . __('You do not have access to this service or security token is no longer valid - Go back and try again.', 'wpsynchro') . '</p></div>';
                         die();
                     }
                 }

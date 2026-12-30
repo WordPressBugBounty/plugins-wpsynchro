@@ -61,9 +61,14 @@ class PopulateFileListStatus extends WPSynchroService
             // Get any errors
 
             // If it is completed, return file list
-            $this->last_download_id  = intval(get_option("wpsynchro_filepopulation_current_download_id"));
+            $has_client_cursor = isset($body->download_id);
+            $this->last_download_id = $has_client_cursor ? (int) $body->download_id : (int) get_option("wpsynchro_filepopulation_current_download_id");
             $this->result->filelist = $this->getFileList(990, $this->last_download_id);
-            update_option("wpsynchro_filepopulation_current_download_id", $this->last_download_id, false);
+            $this->result->download_id = $this->last_download_id;
+            if (!$has_client_cursor && empty($this->result->errors)) {
+                // Older clients still rely on a cursor stored on this site.
+                update_option("wpsynchro_filepopulation_current_download_id", $this->last_download_id, false);
+            }
         }
 
         $returnresult = new ReturnResult();
@@ -80,6 +85,10 @@ class PopulateFileListStatus extends WPSynchroService
         global $wpdb;
         $filelist = [];
         $filelist_sqlresult = $wpdb->get_results($wpdb->prepare("select * from " . $wpdb->prefix . "wpsynchro_file_population_list where id > %d order by id limit %d", $id_offset, $max_count));
+        if ($wpdb->last_error !== '') {
+            $this->result->errors[] = __('Could not read the file index from the database.', 'wpsynchro');
+            return [];
+        }
 
         if ($filelist_sqlresult) {
             foreach ($filelist_sqlresult as $filedir) {

@@ -4,6 +4,7 @@ namespace WPSynchro\API;
 
 use WPSynchro\Database\DatabaseHelperFunctions;
 use WPSynchro\Database\DatabaseSync;
+use WPSynchro\Database\Table;
 use WPSynchro\Migration\Job;
 use WPSynchro\Transport\ReturnResult;
 use WPSynchro\Transport\Transfer;
@@ -17,48 +18,49 @@ use WPSynchro\Utilities\PluginDirs;
  */
 class DatabaseBackup extends WPSynchroService
 {
+    private const BACKUP_FILENAME_PATTERN = '/\Adatabase_backup_[a-z0-9_-]+\.sql\z/';
+
     public function service()
     {
+        $this->requireTransferDirection('push');
+
         $transfer = new Transfer();
         $transfer->setEncryptionKey(TransferAccessKey::getAccessKey());
         $transfer->populateFromString($this->getRequestBody());
         $body = $transfer->getDataObject();
 
-        /**
-         *  Extract parameters
-         */
-        $data_required_errors = false;
+        $table = $body->table ?? null;
+        $filename = $body->filename ?? null;
+        if (
+            !($table instanceof Table)
+            || !is_string($table->name)
+            || $table->name === ''
+            || !is_string($filename)
+            || !preg_match(self::BACKUP_FILENAME_PATTERN, $filename)
+            || !isset($body->memory_limit, $body->time_limit)
+        ) {
+            return $this->backupError(400, __('Invalid database backup request.', 'wpsynchro'));
+        }
+        $memory_limit = $body->memory_limit;
+        $time_limit = $body->time_limit;
 
-        if (isset($body->table)) {
-            $table = $body->table;
-        } else {
-            $data_required_errors = true;
+        $backup_dir = realpath((new PluginDirs())->getUploadsFilePath());
+        if ($backup_dir === false || !is_dir($backup_dir)) {
+            return $this->backupError(500, __('The database backup directory is not available.', 'wpsynchro'));
         }
-
-        if (isset($body->filename)) {
-            $filename = $body->filename;
-            $plugins_dirs = new PluginDirs();
-            $filepath = $plugins_dirs->getUploadsFilePath() . $filename;
-        } else {
-            $data_required_errors = true;
-        }
-        if (isset($body->memory_limit)) {
-            $memory_limit = $body->memory_limit;
-        } else {
-            $data_required_errors = true;
-        }
-        if (isset($body->time_limit)) {
-            $time_limit = $body->time_limit;
-        } else {
-            $data_required_errors = true;
+        $filepath = trailingslashit($backup_dir) . $filename;
+        $file = @lstat($filepath);
+        if ($file !== false && (is_link($filepath) || !is_file($filepath) || $file['nlink'] > 1)) {
+            return $this->backupError(400, __('Invalid database backup destination.', 'wpsynchro'));
         }
 
-        if ($data_required_errors) {
-            $returnresult = new ReturnResult();
-            $returnresult->init();
-            $returnresult->setHTTPStatus(400);
-            return $returnresult->echoDataFromServiceAndExit();
+        // Use the target site's schema, not DDL or an INSERT destination supplied by the caller.
+        (new MasterData())->loadTableDefinition($table);
+        if ($table->create_table === '') {
+            // translators: %s is the database table name.
+            return $this->backupError(400, sprintf(__('Could not read the definition of table %s for the database backup.', 'wpsynchro'), $table->name));
         }
+        $table->temp_name = str_replace('`', '``', $table->name);
 
         $result = new \stdClass();
         $result->errors = [];
@@ -97,8 +99,9 @@ class DatabaseBackup extends WPSynchroService
         $data_result_from_db = $database_helper_functions->getDataFromDB(
             $table->name,
             $table->getColumnNames(),
-            $table->primary_key_column,
-            $table->last_primary_key,
+            $table->cursor_key_name,
+            $table->cursor_columns,
+            $table->cursor,
             $table->completed_rows,
             $one_mb,
             $rows_per_run,
@@ -106,6 +109,7 @@ class DatabaseBackup extends WPSynchroService
         );
 
         $data = $data_result_from_db->data;
+        $table->cursor = $data_result_from_db->cursor;
         $result->has_more_rows_in_table = $data_result_from_db->has_more_rows_in_table;
         $result->errors = array_merge($result->errors, $data_result_from_db->errors);
 
@@ -116,9 +120,8 @@ class DatabaseBackup extends WPSynchroService
         $databasesync->job->masterdata_max_memory_limit_bytes = $memory_limit;
 
         // Check if there is more than X backups and delete the oldest, this needs to be done before the first data is written to file - should only run once
-        if (!file_exists($filepath)) {
-            $dir = dirname($filepath);
-            $this->deleteOldBackups($dir);
+        if ($file === false) {
+            $this->deleteOldBackups($backup_dir);
         }
 
         // Add create table to sql file
@@ -162,7 +165,8 @@ class DatabaseBackup extends WPSynchroService
                 $result->debugs[] = "Wrote data for table " . $table->name;
             }
 
-            if ($table->completed_rows < $table->rows) {
+            // Is used as offset for tables without a usable key, so must also advance if the table has grown
+            if ($result->has_more_rows_in_table) {
                 $table->completed_rows += $rows_fetched;
             }
         }
@@ -175,16 +179,25 @@ class DatabaseBackup extends WPSynchroService
         return $returnresult->echoDataFromServiceAndExit();
     }
 
+    private function backupError(int $status, string $message)
+    {
+        $returnresult = new ReturnResult();
+        $returnresult->init();
+        $returnresult->setHTTPStatus($status);
+        $returnresult->setDataObject((object) ['errors' => [$message]]);
+        return $returnresult->echoDataFromServiceAndExit();
+    }
+
     /**
      *  Delete backup files, if needed, based on the configuration
      */
     public function deleteOldBackups($path)
     {
-        // Get files ending with sql
+        // Only rotate regular database backups directly inside the configured directory.
         $files = [];
-        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($path, \FilesystemIterator::SKIP_DOTS)) as $value) {
-            if ($value->isFile() && strtolower($value->getExtension()) === 'sql') {
-                $files[] = [$value->getMTime(), $value->getRealPath()];
+        foreach (new \FilesystemIterator($path, \FilesystemIterator::SKIP_DOTS) as $value) {
+            if (!$value->isLink() && $value->isFile() && preg_match(self::BACKUP_FILENAME_PATTERN, $value->getFilename())) {
+                $files[] = [$value->getMTime(), $value->getPathname()];
             }
         }
 

@@ -21,6 +21,7 @@ class RemoteTransport implements RemoteConnection
     public $send_data_as_json = false;
     public $max_requestsize = 0;
     public $blocking_request = true;
+    private $best_effort = false;
     // Specific token and encryption to use (for cases when we dont want to auto-get it from sync controller, like health check)
     public $token = null;
     public $encryption_key = null;
@@ -65,6 +66,15 @@ class RemoteTransport implements RemoteConnection
     public function setNoRetries()
     {
         $this->max_retries = 0;
+    }
+
+    /**
+     * Run optional housekeeping without blocking on or changing migration errors.
+     */
+    public function setBestEffort()
+    {
+        $this->best_effort = true;
+        $this->setNoRetries();
     }
 
     /**
@@ -128,7 +138,7 @@ class RemoteTransport implements RemoteConnection
      */
     public function setMaxRequestSize($maxsize)
     {
-        $this->max_requestsize = $maxsize;
+        $this->max_requestsize = (int) $maxsize;
     }
 
     /**
@@ -175,10 +185,10 @@ class RemoteTransport implements RemoteConnection
     /**
      *  Set request as non-blocking
      */
-    public function setNonBlocking()
+    public function setNonBlocking($timeout = 0)
     {
         $this->args["blocking"] = false;
-        $this->args["timeout"] = 0;
+        $this->args["timeout"] = $timeout;
         $this->blocking_request = false;
     }
 
@@ -187,62 +197,46 @@ class RemoteTransport implements RemoteConnection
      */
     public function addFiledata(\WPSynchro\Transport\TransferFile $file)
     {
-        $current_request_size = $this->transfer->getRequestSize();
         $overhead_per_file = $this->transfer->getFileOverhead();
-
-        // Check if there is more space
-        if ($current_request_size + ($overhead_per_file * 2) > $this->max_requestsize) {
+        $available_bytes = $this->max_requestsize - $this->transfer->getRequestSize() - $overhead_per_file;
+        if ($available_bytes < $overhead_per_file) {
             return false;
         }
 
-        if (!file_exists($file->filename) || !is_readable($file->filename)) {
+        clearstatcache(true, $file->filename);
+        if (!is_readable($file->filename) || ($file->is_dir ? !is_dir($file->filename) : !is_file($file->filename))) {
             $file->is_error = true;
             return true;
         }
 
-        // Load file data into object, or part of it, if too big for remaining space
-        $filesize = filesize($file->filename);
+        $file->data = '';
+        if (!$file->is_dir) {
+            $size = @filesize($file->filename);
+            $offset = $file->is_partial ? (int) $file->partial_start : 0;
+            if ($size === false || $size !== (int) $file->size || $offset < 0 || ($file->is_partial && $offset >= $size)) {
+                $file->is_error = true;
+                $file->error_msg = sprintf(__('Source file %s changed after it was indexed. Start a new migration to rebuild the file list.', 'wpsynchro'), $file->filename);
+                return true;
+            }
 
-        if (($filesize + $current_request_size + $overhead_per_file) > $this->max_requestsize || $file->is_partial) {
-            $this->logger->log("DEBUG", "No space for entire file, will chunk it: " . $file->filename);
-            // Check if file is under mu-plugins, which causes troubles when being chunked
-            if (strpos($file->filename, 'mu-plugins') !== false) {
-                $this->logger->log("DEBUG", "File under mu-plugins should not be chunked, so skipping. File: " . $file->filename);
+            $is_partial = $file->is_partial || $size > $available_bytes;
+            if ($is_partial && strpos($file->filename, 'mu-plugins') !== false) {
                 $file->error_msg = "One of the mu-plugin files could not be contained in one request, so we have skipped it. A partial mu-plugin file would take down the site. You need to copy it manually or increase 'post_max_size' in PHP settings. The file is: " . $file->filename;
                 $file->is_error = true;
                 return true;
             }
 
-            // Partial
-            if (($current_request_size + $overhead_per_file) < $this->max_requestsize) {
-                // Check if there is room for any more data
-                $available_space_for_chunk = $this->max_requestsize - ($current_request_size + $overhead_per_file);
-                if ($file->is_partial) {
-                    // Already chunked, so continue from last position
-                    $already_transferred_bytes = $file->partial_start;
-                    $this->logger->log("DEBUG", "Already chunked, start position: " . $already_transferred_bytes . " and available: " . $available_space_for_chunk);
-                    $file->data = file_get_contents($file->filename, false, null, $already_transferred_bytes, $available_space_for_chunk);
-                } else {
-                    // First read of chunked part, so start from 0
-                    $this->logger->log("DEBUG", "First chunk, start position: 0 and available: " . $available_space_for_chunk);
-                    if ($file->is_dir) {
-                        // dir
-                        $file->data = "";
-                    } else {
-                        // filename
-                        $file->data = file_get_contents($file->filename, false, null, 0, $available_space_for_chunk);
-                    }
-
-                    $file->is_partial = true;
-                    $file->partial_start = 0;
-                }
+            $length = min($available_bytes, $size - $offset);
+            $data = $length > 0 ? @file_get_contents($file->filename, false, null, $offset, $length) : '';
+            if ($data === false || strlen($data) !== $length) {
+                $file->is_error = true;
+                return true;
             }
-        } else {
-            // Check if file
-            if (!$file->is_dir) {
-                // File can fit
-                $this->logger->log("DEBUG", "File can be contained fully in request: " . $file->filename);
-                $file->data = file_get_contents($file->filename);
+
+            $file->data = $data;
+            if ($is_partial) {
+                $file->is_partial = true;
+                $file->partial_start = $offset;
             }
         }
 
@@ -262,7 +256,7 @@ class RemoteTransport implements RemoteConnection
     {
         $wpremoteresult = new RemoteTransportResult();
 
-        if (isset($this->job->errors) && count($this->job->errors) > 0) {
+        if (!$this->best_effort && !empty($this->job->errors)) {
             return $wpremoteresult;
         }
 
@@ -289,10 +283,10 @@ class RemoteTransport implements RemoteConnection
         }
 
         // Save errors to job
-        if (isset($this->job->errors)) {
+        if (!$this->best_effort && isset($this->job->errors)) {
             $this->job->errors = array_merge($this->job->errors, $wpremoteresult->getErrors());
         }
-        if (isset($this->job->warnings)) {
+        if (!$this->best_effort && isset($this->job->warnings)) {
             $this->job->warnings = array_merge($this->job->warnings, $wpremoteresult->getWarnings());
         }
 
@@ -360,7 +354,10 @@ class RemoteTransport implements RemoteConnection
             }
 
             // Do request
-            $result = $this->doRequest($wpremoteresult);
+            $attempt = new RemoteTransportResult();
+            $result = $this->doRequest($attempt);
+            $attempt->debugs = array_merge($wpremoteresult->debugs, $attempt->debugs);
+            $wpremoteresult = $attempt;
             if ($result) {
                 return;
             } else {
@@ -387,22 +384,18 @@ class RemoteTransport implements RemoteConnection
         }
         if (is_wp_error($response)) {
             $errormsg = $response->get_error_message();
-            $parsedurl = parse_url($this->url);
-            if (strpos($errormsg, "cURL error 60") > -1) {
-                if ($this->job) {
-                    $this->job->errors[] = sprintf(__("SSL certificate is not valid or self-signed on host %s. To allow non-valid SSL certificates when running a migration, make sure it is set to allowed.", "wpsynchro"), $parsedurl['host']);
-                }
+            $host = wp_parse_url($this->url, PHP_URL_HOST) ?: 'unknown';
+            if (strpos($errormsg, "cURL error 60") !== false) {
+                $wpremoteresult->errors[] = sprintf(__("SSL certificate is not valid or self-signed on host %s. To allow non-valid SSL certificates when running a migration, make sure it is set to allowed.", "wpsynchro"), $host);
             } else {
-                if ($this->job) {
-                    $this->job->errors[] = sprintf(__("Service error - Can not reach service on host %s. Error message: %s", "wpsynchro"), $parsedurl['host'], $errormsg);
-                }
+                $wpremoteresult->errors[] = sprintf(__("Service error - Can not reach service on host %s. Error message: %s", "wpsynchro"), $host, $errormsg);
             }
             return false;
         } else {
             $statuscode = wp_remote_retrieve_response_code($response);
             $wpremoteresult->parseResponse($response, $this->url, $this->args, $this->encryption_key);
 
-            if ($statuscode === 200) {
+            if ((int) $statuscode === 200) {
                 return true;
             } else {
                 $wpremoteresult->debugs[] = "Call to service at url " . $this->url . " failed with HTTP error code: " . $statuscode . " - ";

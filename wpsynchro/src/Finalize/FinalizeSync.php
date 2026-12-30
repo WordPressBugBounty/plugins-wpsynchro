@@ -143,10 +143,12 @@ class FinalizeSync
         $remotetransport->init();
         $remotetransport->setUrl($url);
         $remotetransport->setDataObject($actions_to_run);
+        $remotetransport->setBestEffort();
         $action_result = $remotetransport->remotePOST();
 
-        if (!$action_result->isSuccess()) {
+        if (!$action_result->isSuccess() || $action_result->getErrors()) {
             $this->job->warnings[] = __("Some finalize actions failed to run - This can be cache clearing error or other error from target site. This normally does not impact the migration that much and therefore just a warning.", "wpsynchro");
         }
+        $action_result->writeMessagesToLog();
     }
 }

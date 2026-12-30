@@ -46,6 +46,14 @@ class DatabaseBackup
         // Make sure we have a list of tables to do
         if ($this->job->db_backup_tables == null) {
             $this->job->db_backup_tables = $this->createListOfTablesToBackup();
+
+            $paging_warning = DatabaseHelperFunctions::getUnstablePagingWarning($this->job->db_backup_tables);
+            if ($paging_warning !== null) {
+                // translators: %s is the warning about tables without a usable key.
+                $paging_warning = sprintf(__('Target backup: %s', 'wpsynchro'), $paging_warning);
+                $this->logger->log('WARNING', $paging_warning);
+                $this->job->warnings[] = $paging_warning;
+            }
         }
 
         if (count($this->job->db_backup_tables) == 0) {
@@ -102,7 +110,9 @@ class DatabaseBackup
 
                     // Copy data
                     $table->completed_rows = $result_table->completed_rows;
-                    $table->last_primary_key = $result_table->last_primary_key;
+                    $table->cursor = $result_table->cursor;
+                    // The table can have grown since the rows were counted
+                    $table->rows = max($table->rows, $table->completed_rows);
 
                     // Check for completion
                     if (!$result_body->has_more_rows_in_table) {
@@ -189,7 +199,9 @@ class DatabaseBackup
         $totalrows = 0;
         $completed_rows = 0;
         $completion_percent = 0;
+        $all_tables_completed = true;
         foreach ($this->job->db_backup_tables as $table) {
+            $all_tables_completed = $all_tables_completed && $table->is_completed;
             $totalrows += $table->rows;
             $completed_rows += $table->completed_rows;
         }
@@ -212,7 +224,8 @@ class DatabaseBackup
         $completed_rows = number_format_i18n($completed_rows, 0);
         $totalrows = number_format_i18n($totalrows, 0);
 
-        if ($completion_percent == 100) {
+        // The row counts can be outdated, so also require that all tables are done
+        if ($completion_percent == 100 && $all_tables_completed) {
             $this->job->database_backup_completed = true;
         }
         $this->job->database_backup_progress = $completion_percent;

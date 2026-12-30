@@ -6,6 +6,7 @@
 
 namespace WPSynchro\Database;
 
+use RuntimeException;
 use WPSynchro\Masterdata\MasterdataSync;
 use WPSynchro\Migration\MigrationController;
 use WPSynchro\Transport\Destination;
@@ -46,15 +47,32 @@ class DatabaseFinalize
 
         $this->logger->log("INFO", "Starting database finalize with remaining time: " . $this->timer->getRemainingSyncTime());
 
+        if ($this->job->db_views_to_be_synced && !$this->job->finalize_db_views_prepared) {
+            $this->retrieveViewDatabaseNames();
+            if ($this->job->errors) {
+                return;
+            }
+        }
+
         // Prepare SQL statements, if not done yet
         if (!$this->job->finalize_db_initialized) {
             $this->job->finalize_progress_description = __("Preparing database finalize", "wpsynchro");
             $this->logger->log("INFO", "Prepare SQL queries for database finalize");
             $this->prepareSQLQueries();
+            if ($this->job->errors) {
+                return;
+            }
             $this->job->finalize_db_initialized = true;
             $this->logger->log("INFO", "Done preparing SQL queries for database finalize");
             $this->job->request_full_timeframe = true;
             return;
+        }
+
+        if (!$this->job->finalize_db_views_prepared) {
+            $this->upgradePendingViewQueries();
+            if ($this->job->errors) {
+                return;
+            }
         }
 
         // Execute a group of queries
@@ -65,7 +83,8 @@ class DatabaseFinalize
                 $this->job->finalize_db_sql_queries_count
             );
 
-            $sql_group = array_pop($this->job->finalize_db_sql_queries);
+            $sql_group = end($this->job->finalize_db_sql_queries);
+            $is_view = preg_match('/^CREATE OR REPLACE VIEW\s+(`(?:``|[^`])*`)/', $sql_group[0] ?? '', $matches);
 
             // Execute a set of queries
             $body = new \stdClass();
@@ -73,7 +92,18 @@ class DatabaseFinalize
             $body->type = 'finalize'; // For executing sql
 
             $this->logger->log("DEBUG", "Calling remote client db service with " . count($body->sql_inserts) . " SQL statements:", $sql_group);
-            $this->databasesync->callRemoteClientDBService($body, 'to');
+            $result = $this->databasesync->callRemoteClientDBService($body, 'to');
+            if (!$this->job->errors && ($sql_group === [] || (isset($result->data) && $result->data !== false))) {
+                array_pop($this->job->finalize_db_sql_queries);
+            } elseif ($is_view) {
+                $this->job->errors[] = sprintf(
+                    __('Could not restore view %1$s on the target database (%2$s).', 'wpsynchro'),
+                    $matches[1],
+                    $this->job->to_sql_version
+                );
+            } elseif (!$this->job->errors) {
+                $this->job->errors[] = __('The target did not confirm the database finalization step.', 'wpsynchro');
+            }
 
             $this->job->request_full_timeframe = true;
             return;
@@ -82,6 +112,9 @@ class DatabaseFinalize
         // After all tables is renamed, we remove all the extra temporary tables on the target (only leftovers from other syncs)
         if (count($this->job->errors) == 0 && !$this->job->finalize_db_excess_tables_initialized) {
             $this->job->finalize_db_excess_table_queries = $this->cleanUpAfterFinalizing();
+            if ($this->job->errors) {
+                return;
+            }
             $this->job->finalize_db_excess_table_queries_count = count($this->job->finalize_db_excess_table_queries);
             $this->job->finalize_db_excess_tables_initialized = true;
             $this->job->request_full_timeframe = true;
@@ -96,7 +129,7 @@ class DatabaseFinalize
                 $this->job->finalize_db_excess_table_queries_count
             );
 
-            $sql = array_pop($this->job->finalize_db_excess_table_queries);
+            $sql = end($this->job->finalize_db_excess_table_queries);
 
             // Execute a clean up query
             $body = new \stdClass();
@@ -104,7 +137,12 @@ class DatabaseFinalize
             $body->type = 'finalize'; // For executing sql
 
             $this->logger->log("DEBUG", "Calling remote client db service with for excess table cleanup - SQL statement:", $body->sql_inserts);
-            $this->databasesync->callRemoteClientDBService($body, 'to');
+            $result = $this->databasesync->callRemoteClientDBService($body, 'to');
+            if (!$this->job->errors && isset($result->data) && $result->data !== false) {
+                array_pop($this->job->finalize_db_excess_table_queries);
+            } elseif (!$this->job->errors) {
+                $this->job->errors[] = __('The target did not confirm temporary database table cleanup.', 'wpsynchro');
+            }
 
             $this->job->request_full_timeframe = true;
             return;
@@ -130,6 +168,7 @@ class DatabaseFinalize
      */
     public function prepareSQLQueries()
     {
+        $this->job->finalize_db_table_to_expect_on_target = [];
         // Handle preserving data
         $sql_queries = [];
         $sql_queries_last = [];
@@ -139,6 +178,9 @@ class DatabaseFinalize
 
         // Get latest and greatest from target db
         $dbtables = $this->retrieveDatabaseTables();
+        if ($this->job->errors) {
+            return;
+        }
 
         // Create lookup array
         $to_table_lookup = [];
@@ -169,7 +211,7 @@ class DatabaseFinalize
 
         // Get tables to be renamed
         foreach ($this->job->from_dbmasterdata as $table) {
-            if (!isset($from_table->temp_name) || strlen($from_table->temp_name) == 0) {
+            if (!isset($table->temp_name) || strlen($table->temp_name) == 0) {
                 continue;
             }
 
@@ -217,16 +259,9 @@ class DatabaseFinalize
             $sql_queries[] = $query;
         }
 
-        // Add views
-        foreach ($this->job->db_views_to_be_synced as $table) {
-            // Add sql statements
-            $this->logger->log("DEBUG", "Add drop view in database on " . $table->name . " and create it again");
-            $view_sql = [
-                'DROP VIEW IF EXISTS `' . $table->name . '`',
-                $table->create_table
-            ];
-            $sql_queries[] = $view_sql;
-        }
+        // Create views after the tables have their final names.
+        $sql_queries = array_merge($sql_queries, $this->prepareViewQueries());
+        $this->job->finalize_db_views_prepared = true;
 
         // Turn it around, so we can pop of from top
         $sql_queries = array_reverse($sql_queries);
@@ -235,6 +270,99 @@ class DatabaseFinalize
         $this->logger->log("DEBUG", "Finalize SQL queries:", $sql_queries);
         $this->job->finalize_db_sql_queries = $sql_queries;
         $this->job->finalize_db_sql_queries_count = count($sql_queries);
+    }
+
+    /**
+     * Older saved jobs did not store the database names in masterdata.
+     */
+    private function retrieveViewDatabaseNames(): void
+    {
+        foreach (['from' => Destination::SOURCE, 'to' => Destination::TARGET] as $side => $destination) {
+            $property = $side . '_database_name';
+            if (!empty($this->job->$property)) {
+                continue;
+            }
+            $masterdata = new MasterdataSync();
+            $response = $masterdata->retrieveMasterdata(new Destination($destination));
+            if ($this->job->errors) {
+                return;
+            }
+            $this->job->$property = $response->base->database_name ?? null;
+        }
+    }
+
+    /**
+     * Upgrade an initialized queue without replaying any table renames.
+     */
+    private function upgradePendingViewQueries(): void
+    {
+        $pending = $this->job->finalize_db_sql_queries;
+        $remaining = array_filter($pending, function ($group) {
+            return strpos($group[0] ?? '', 'DROP VIEW IF EXISTS ') !== 0;
+        });
+        $views = $this->prepareViewQueries();
+        if ($this->job->errors) {
+            return;
+        }
+        $this->job->finalize_db_sql_queries = array_merge(array_reverse($views), $remaining);
+        $this->job->finalize_db_sql_queries_count += count($views) + count($remaining) - count($pending);
+        $this->job->finalize_db_views_prepared = true;
+    }
+
+    private function prepareViewQueries(): array
+    {
+        if (!$this->job->db_views_to_be_synced) {
+            return [];
+        }
+
+        $source_prefix = (string) $this->job->from_wpdb_prefix;
+        $definition = new DatabaseViewDefinition(
+            $this->job->from_database_name ?? null,
+            $this->job->to_database_name ?? null,
+            $source_prefix,
+            $this->migration->db_table_prefix_change ? (string) $this->job->to_wpdb_prefix : $source_prefix,
+            $this->job->to_sql_version
+        );
+        $views = [];
+        foreach ($this->job->db_views_to_be_synced as $view) {
+            try {
+                $prepared = $definition->prepare($view->name, $view->create_table);
+            } catch (RuntimeException $exception) {
+                $this->job->errors[] = sprintf(
+                    __('Could not prepare view "%1$s" for the target database. %2$s', 'wpsynchro'),
+                    $view->name,
+                    $exception->getMessage()
+                );
+                return [];
+            }
+            $name = $prepared['name'];
+            if (isset($views[$name]) || in_array($name, $this->job->finalize_db_table_to_expect_on_target, true)) {
+                $this->job->errors[] = sprintf(__('Multiple migrated database objects map to the target view name "%s".', 'wpsynchro'), $name);
+                return [];
+            }
+            $views[$name] = $prepared;
+        }
+
+        // The target server validates dependencies outside the migration against its live catalog.
+        $queries = [];
+        while ($views) {
+            $previous_count = count($views);
+            foreach ($views as $name => $view) {
+                if (!array_intersect_key($view['dependencies'], $views)) {
+                    $queries[] = [$view['sql']];
+                    unset($views[$name]);
+                }
+            }
+            if (count($views) === $previous_count) {
+                $this->job->errors[] = sprintf(
+                    __('Could not order the dependencies of these database views: %s', 'wpsynchro'),
+                    implode(', ', array_keys($views))
+                );
+                return [];
+            }
+        }
+
+        return $queries;
     }
 
     /**
@@ -347,7 +475,7 @@ class DatabaseFinalize
         if (!is_object($masterdata) || !isset($masterdata->tmptables_dbdetails)) {
             $this->job->errors[] = __("Could not retrieve data from remote site for finalizing", "wpsynchro");
             $this->logger->log("CRITICAL", "Could not retrieve data from target site for finalizing");
-            return;
+            return [];
         }
         $this->logger->log("DEBUG", "Retrieving new masterdata completed");
 

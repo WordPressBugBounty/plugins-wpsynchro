@@ -14,6 +14,7 @@ class TableColumns
     public $unknown = [];
     public $generated = [];
     public $column_types_used = [];
+    public $fixed_point_columns_are_numeric = false;
 
     public function __construct()
     {

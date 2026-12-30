@@ -42,8 +42,9 @@ class ClientSyncDatabase extends WPSynchroService
         }
 
         $table = $body->table ?? '';
-        $last_primary_key = $body->last_primary_key ?? '';
-        $primary_key_column = $body->primary_key_column ?? '';
+        $cursor_key_name = $body->cursor_key_name ?? '';
+        $cursor_columns = $body->cursor_columns ?? [];
+        $cursor = $body->cursor ?? [];
         $completed_rows = $body->completed_rows ?? 0;
         $max_response_size = $body->max_response_size ?? 1000000;
         $default_rows_per_request = $body->default_rows_per_request ?? 10000;
@@ -56,8 +57,9 @@ class ClientSyncDatabase extends WPSynchroService
         if ($type == "pull") {
             $this->requireTransferDirection('pull');
             $database_helper_functions = new DatabaseHelperFunctions();
-            $data_result_from_db = $database_helper_functions->getDataFromDB($table, $column_names, $primary_key_column, $last_primary_key, $completed_rows, $max_response_size, $default_rows_per_request, $time_limit);
+            $data_result_from_db = $database_helper_functions->getDataFromDB($table, $column_names, $cursor_key_name, $cursor_columns, $cursor, $completed_rows, $max_response_size, $default_rows_per_request, $time_limit);
             $result->data = $data_result_from_db->data;
+            $result->cursor = $data_result_from_db->cursor;
             $result->has_more_rows_in_table = $data_result_from_db->has_more_rows_in_table;
             $result->errors = array_merge($result->errors, $data_result_from_db->errors);
         } elseif ($type == "push") {
@@ -86,13 +88,8 @@ class ClientSyncDatabase extends WPSynchroService
         } elseif ($type == "finalize") {
             $this->requireTransferDirection('push');
             $wpdb->query("SET FOREIGN_KEY_CHECKS=0;");
-            foreach ($sql_inserts as $sql_insert) {
-                $result->data = $wpdb->query($sql_insert);
-                if (strlen($wpdb->last_error) > 0) {
-                    $result->errors[] = $wpdb->last_error;
-                    $wpdb->last_error = '';
-                }
-            }
+            $database_helper_functions = new DatabaseHelperFunctions();
+            $result->data = $database_helper_functions->executeFinalizeQueries($sql_inserts, $result->errors);
         } else {
             // Unknown type is not executed
             $result->errors[] = __("Error from database sync service - Check the log file for further information.", "wpsynchro");

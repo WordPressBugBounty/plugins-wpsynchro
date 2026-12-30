@@ -63,6 +63,7 @@ class Job
         'max_post_size' => 0,
         'memory_limit' => 0,
         'sql_version' => "",
+        'database_name' => null,
         'plugin_version' => "",
         'wp_version' => "",
         'mu_plugin_enabled' => false,
@@ -152,6 +153,7 @@ class Job
     public $finalize_db_initialized = false;
     public $finalize_db_sql_queries = [];
     public $finalize_db_sql_queries_count = 0;
+    public $finalize_db_views_prepared = false;
     public $finalize_db_table_to_expect_on_target = [];
 
     // Database excess tables

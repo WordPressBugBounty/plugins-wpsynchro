@@ -67,7 +67,7 @@ class MigrationController
 
         // Get migration
         $migrationFactory = MigrationFactory::getInstance();
-        $this->migration = $migrationFactory->retrieveMigration($this->migration_id);
+        $this->migration = $migrationFactory->retrieveMigration($this->migration_id) ?: null;
 
         // Load actions
         $actions = new Actions();
@@ -80,6 +80,12 @@ class MigrationController
     public function runMigration()
     {
         $result = $this->getResult();
+
+        if ($this->migration === null) {
+            $result->is_completed = false;
+            $result->errors[] = sprintf(__('Migration id "%s" could not be found. Make sure it is identical to the one found on the overview page in WP Synchro.', 'wpsynchro'), $this->migration_id);
+            return $result;
+        }
 
         if ($this->job == null) {
             return null;
@@ -241,8 +247,6 @@ class MigrationController
             return;
         }
 
-        $errors = $this->job->errors;
-        $warnings = $this->job->warnings;
         try {
             $destination = new Destination(Destination::REMOTE);
             $remotetransport = new RemoteTransport();
@@ -250,14 +254,11 @@ class MigrationController
             $remotetransport->init();
             $remotetransport->setUrl($destination->getFullURL() . '?action=wpsynchro_execute_action');
             $remotetransport->setDataObject(["releasetransfertoken"]);
-            $remotetransport->setNoRetries();
-            $remotetransport->remotePOST();
+            $remotetransport->setBestEffort();
+            $remotetransport->remotePOST()->writeMessagesToLog();
         } catch (\Throwable $e) {
             $this->logger->log("DEBUG", "Could not release transfer on remote site: " . $e->getMessage());
         }
-        // Failing to release is not an error for the migration, as the remote transfer is freed by inactivity
-        $this->job->errors = $errors;
-        $this->job->warnings = $warnings;
     }
 
     /**

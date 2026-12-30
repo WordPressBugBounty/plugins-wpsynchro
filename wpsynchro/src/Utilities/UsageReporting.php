@@ -54,7 +54,7 @@ class UsageReporting
         $remotetransport->setUrl($this->usage_reporting_url);
         $remotetransport->setDataObject($data);
         $remotetransport->setSendDataAsJSON();
-        $remotetransport->blocking_request = false;
+        $remotetransport->setNonBlocking(1);
         $remotetransport->remotePOST();
     }
 

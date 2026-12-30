@@ -98,10 +98,10 @@ class Migration
         // Type
         if ($this->type == 'push') {
             // translators: %s is a site url
-            $desc .= sprintf(__("from this site to %s ", "wpsynchro"), $this->site_url) . " ";
+            $desc .= sprintf(__("from this site to %s ", "wpsynchro"), esc_html($this->site_url)) . " ";
         } else {
             // translators: %s is a site url
-            $desc .= sprintf(__("from %s to this site", "wpsynchro"), $this->site_url) . " ";
+            $desc .= sprintf(__("from %s to this site", "wpsynchro"), esc_html($this->site_url)) . " ";
         }
         $desc .= '</b><br><br>';
 
@@ -135,7 +135,7 @@ class Migration
         }
 
         if ($this->connection_type == 'basicauth') {
-            $desc .= __("Using basic authentication connection with user", "wpsynchro") . " '" .  $this->basic_auth_username . "'<br>";
+            $desc .= __("Using basic authentication connection with user", "wpsynchro") . " '" . esc_html($this->basic_auth_username) . "'<br>";
         }
 
         if ($this->sync_database) {
@@ -149,18 +149,18 @@ class Migration
                 $desc .= __("All database tables", "wpsynchro");
             } else {
                 if (count($this->only_include_database_table_names) == 1) {
-                    $desc .= $this->only_include_database_table_names[0];
+                    $desc .= esc_html($this->only_include_database_table_names[0]);
                 } elseif (count($this->only_include_database_table_names) > 5) {
                     $rest_count = count($this->only_include_database_table_names) - 5;
                     if ($rest_count > 0) {
                         $sliced_array = array_slice($this->only_include_database_table_names, 0, 5);
                         $sliced_array_rest = array_slice($this->only_include_database_table_names, 5);
-                        $desc .= implode(', ', $sliced_array) . ' <span title="' . implode(', ', $sliced_array_rest) . '">+ ' . $rest_count . ' ' . __('more', 'wpsynchro') . '</span>';
+                        $desc .= esc_html(implode(', ', $sliced_array)) . ' <span title="' . esc_attr(implode(', ', $sliced_array_rest)) . '">+ ' . $rest_count . ' ' . __('more', 'wpsynchro') . '</span>';
                     } else {
-                        $desc .= implode(', ', $this->only_include_database_table_names);
+                        $desc .= esc_html(implode(', ', $this->only_include_database_table_names));
                     }
                 } else {
-                    $desc .= implode(', ', $this->only_include_database_table_names);
+                    $desc .= esc_html(implode(', ', $this->only_include_database_table_names));
                 }
             }
             $desc .= '<br>';
@@ -176,7 +176,7 @@ class Migration
 
             if (count($this->file_locations) > 0) {
                 foreach ($this->file_locations as $file_location) {
-                    $desc .= '&lt;' . $file_location->base . '&gt;' . $file_location->path . '<br>';
+                    $desc .= '&lt;' . esc_html($file_location->base) . '&gt;' . esc_html($file_location->path) . '<br>';
                 }
             } else {
                 if ($this->sync_preset == 'all' || $this->sync_preset == 'file_all') {
@@ -208,7 +208,7 @@ class Migration
         $errors = [];
         $ispro = \WPSynchro\Utilities\CommonFunctions::isPremiumVersion();
 
-        if (!$ispro && ($this->sync_preset == "all" || $this->sync_preset == "files" || $this->sync_files == true)) {
+        if (!$ispro && (in_array($this->sync_preset, ["all", "file_all", "files"], true) || $this->sync_files)) {
             $errors[] = __("File migration is only available in PRO version", "wpsynchro");
         }
 

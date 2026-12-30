@@ -49,6 +49,34 @@ class DatabaseUpgrade
             return false;
         }
 
+        // Load legacy installations before applying migrations to their settings.
+        if ($current_version < 8) {
+            $installations = get_option('wpsynchro_installations', false);
+            if ($installations !== false) {
+                $migrations = get_option('wpsynchro_migrations', false);
+                if ($migrations === false) {
+                    $migrations = $installations;
+                } else {
+                    $migration_ids = array_column($migrations, 'id');
+                    foreach ($installations as $installation) {
+                        if (!isset($installation['id']) || !in_array($installation['id'], $migration_ids, true)) {
+                            $migrations[] = $installation;
+                            if (isset($installation['id'])) {
+                                $migration_ids[] = $installation['id'];
+                            }
+                        }
+                    }
+                }
+                // Keep the legacy option as a backup, including any conflicting IDs.
+                update_option('wpsynchro_migrations', $migrations, false);
+                if (get_option('wpsynchro_migrations', false) != $migrations) {
+                    error_log('WP Synchro: Failed to migrate legacy installations.');
+                    return false;
+                }
+                MigrationFactory::getInstance(true);
+            }
+        }
+
         // Version 1 - First DB version, no upgrades needed
         if ($current_version < 1) {
             // nothing to do for first version
@@ -69,7 +97,6 @@ class DatabaseUpgrade
             foreach ($migration_factory->migrations as &$migration) {
                 $migration->sync_preset = 'none';
                 $migration->db_make_backup = false;
-                $migration->searchreplaces = [];
             }
             $migration_factory->save();
         }
@@ -117,12 +144,6 @@ class DatabaseUpgrade
 
         // Version 7 > 8 (1.7.3 > 1.8.0)
         if ($current_version < 8) {
-            global $wpdb;
-            $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name='wpsynchro_migrations'");
-            $wpdb->query("UPDATE {$wpdb->options} SET option_name='wpsynchro_migrations' WHERE option_name='wpsynchro_installations'");
-            // WordPress cache flush, because of wp updates
-            wp_cache_flush();
-
             $migration_factory = MigrationFactory::getInstance();
             $migration_factory->getAllMigrations();
             foreach ($migration_factory->migrations as &$migration) {
@@ -133,18 +154,6 @@ class DatabaseUpgrade
                     $migration->db_preserve_options_table_keys[] = 'active_plugins';
                 }
                 unset($migration->db_preserve_activeplugins);
-            }
-            $migration_factory->save();
-        }
-
-        // Version 8 > 9 (1.8.1 > 1.8.2) - Remove migrations with empty search/replaces, because of bug (WS-99)
-        if ($current_version < 9) {
-            $migration_factory = MigrationFactory::getInstance();
-            $migration_factory->getAllMigrations();
-            foreach ($migration_factory->migrations as &$migration) {
-                if (empty($migration->searchreplaces)) {
-                    $migration_factory->deleteMigration($migration->id);
-                }
             }
             $migration_factory->save();
         }

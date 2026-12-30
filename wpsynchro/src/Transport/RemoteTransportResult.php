@@ -15,11 +15,11 @@ class RemoteTransportResult
     // Data
     public $response_object;
     public $body;
-    public $files;
+    public $files = [];
     public $body_length;
     // HTTP
     public $headers = [];
-    public $statuscode;
+    public $statuscode = 0;
     // Errors, warnings etc
     public $errors = [];
     public $warnings = [];
@@ -147,7 +147,7 @@ class RemoteTransportResult
             $php_warning_index = strpos($body_data, "<b>Warning</b>:");
             $php_fatal_error_index = strpos($body_data, "<b>Fatal error</b>:");
             if ($php_notices_index !== false || $php_warning_index !== false || $php_fatal_error_index !== false) {
-                $sitename = $url = strtok($this->url, '?');
+                $sitename = strtok($this->url, '?');
                 $error_msg = "";
                 $error_index = 0;
                 if ($php_notices_index !== false) {
@@ -163,10 +163,13 @@ class RemoteTransportResult
 
             // Check for authentication on remote
             $www_authenticate_header = wp_remote_retrieve_header($this->response_object, "WWW-Authenticate");
+            if (is_array($www_authenticate_header)) {
+                $www_authenticate_header = implode(', ', $www_authenticate_header);
+            }
             if (strlen($www_authenticate_header) > 0 && $this->statuscode == 401) {
                 // Host is using autentication in some form
                 $parsed_url = parse_url($url);
-                if (strpos($www_authenticate_header, "Basic realm") !== false) {
+                if (stripos($www_authenticate_header, "Basic realm") !== false) {
                     // Using Basic authentication
                     $this->errors[] = sprintf(__("The site %s is protected by Basic Authentication, which requires a username and password.
                     If this is the remote site, the username/password should be added to the migration configuration.
@@ -186,9 +189,10 @@ class RemoteTransportResult
                 }
                 $transfer = new Transfer();
                 $transfer->setEncryptionKey($this->encryption_key);
-                $transfer->populateFromString($body_data);
-                $this->body = $transfer->getDataObject();
-                $this->files = $transfer->getFiles();
+                if ($transfer->populateFromString($body_data) === true) {
+                    $this->body = $transfer->getDataObject();
+                    $this->files = $transfer->getFiles();
+                }
             } else {
                 // JSON
                 $body_json = $this->cleanRemoteJSONData($body_data);
@@ -196,32 +200,38 @@ class RemoteTransportResult
             }
 
             if ($this->statuscode == 200) {
-                $this->success = true;
+                $this->success = !$this->errors && (is_object($this->body) || is_array($this->body));
+                if (!$this->success && !$this->errors) {
+                    $this->errors[] = sprintf(
+                        __('Expected a WP Synchro service response from %s but received an empty or unexpected response. Check whether a proxy, firewall, or redirect is intercepting the request.', 'wpsynchro'),
+                        strtok($this->url, '?')
+                    );
+                }
             } else {
                 $this->debugs[] = "Error calling service - Got HTTP " . $this->statuscode . " on this url: " . $this->url;
                 $this->debugs[] = htmlentities(substr(print_r($this->response_object, true), 0, 5000));
             }
 
             // Check for errors
-            if (isset($this->body->errors)) {
+            if (isset($this->body->errors) && is_array($this->body->errors)) {
                 $this->errors = array_merge($this->errors, $this->body->errors);
                 unset($this->body->errors);
             }
 
             // Check for warnings
-            if (isset($this->body->warnings)) {
+            if (isset($this->body->warnings) && is_array($this->body->warnings)) {
                 $this->warnings = array_merge($this->warnings, $this->body->warnings);
                 unset($this->body->warnings);
             }
 
             // Check for infos
-            if (isset($this->body->infos)) {
+            if (isset($this->body->infos) && is_array($this->body->infos)) {
                 $this->infos = array_merge($this->infos, $this->body->infos);
                 unset($this->body->infos);
             }
 
             // Check for debugs
-            if (isset($this->body->debugs)) {
+            if (isset($this->body->debugs) && is_array($this->body->debugs)) {
                 $this->debugs = array_merge($this->debugs, $this->body->debugs);
                 unset($this->body->debugs);
             }

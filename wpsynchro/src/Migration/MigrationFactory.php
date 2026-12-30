@@ -94,7 +94,7 @@ class MigrationFactory
     /**
      * Function to save migrations
      */
-    public function save()
+    public function save(): bool
     {
         if (!$this->loaded) {
             $this->loadData();
@@ -105,7 +105,7 @@ class MigrationFactory
             $savedata[] = (array) $migration;
         }
 
-        update_option('wpsynchro_migrations', $savedata, false);
+        return update_option('wpsynchro_migrations', $savedata, false);
     }
 
     /**
@@ -151,7 +151,7 @@ class MigrationFactory
     /**
      * Function to add a migration
      */
-    public function addMigration(Migration $migration)
+    public function addMigration(Migration $migration): bool
     {
         if (!$this->loaded) {
             $this->loadData();
@@ -161,11 +161,10 @@ class MigrationFactory
         foreach ($this->migrations as $key => $existing_migration) {
             if ($existing_migration->id == $migration->id) {
                 $this->migrations[$key] = $migration;
-                $this->save();
-                return;
+                return $this->save();
             }
         }
         $this->migrations[] = $migration;
-        $this->save();
+        return $this->save();
     }
 }

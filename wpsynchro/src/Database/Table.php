@@ -16,9 +16,11 @@ class Table
     public $data_total_bytes = 0;
     public $create_table = "";
     public $is_view = false;
-    // Primary key
-    public $primary_key_column = "";
-    public $last_primary_key = 0;
+    // Index used to page through the data, empty if table has no usable key
+    public $cursor_key_name = "";
+    public $cursor_columns = [];
+    // Key values of the last transferred row
+    public $cursor = [];
     public $column_types;
     // State
     public $is_completed = false;

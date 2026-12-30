@@ -3,6 +3,7 @@
 namespace WPSynchro\API;
 
 use WPSynchro\Utilities\CommonFunctions;
+use WPSynchro\Database\DatabaseHelperFunctions;
 use WPSynchro\Database\DatabaseSync;
 use WPSynchro\Database\Table;
 use WPSynchro\Database\TableColumns;
@@ -17,10 +18,10 @@ use WPSynchro\Utilities\DebugInformation;
 class MasterData extends WPSynchroService
 {
     // Column types - in how they are inserted into database
-    public $string_columns_types = ["decimal", "dec", "fixed", "numeric", "json", "date", "datetime", "timestamp", "time", "year", "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set"];
-    public $numeric_column_types = ["tinyint", "smallint", "mediumint", "int", "bigint", "float", "double", "real"];
+    public $string_columns_types = ["json", "date", "datetime", "timestamp", "time", "year", "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set"];
+    public $numeric_column_types = ["tinyint", "smallint", "mediumint", "int", "bigint", "float", "double", "real", "decimal", "dec", "fixed", "numeric"];
     public $bit_column_types = ["bit"];
-    public $binary_column_types = ["blob", "tinyblob", "mediumblob", "longblob", "binary", "varbinary", "point", "geometry", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection"];
+    public $binary_column_types = ["blob", "tinyblob", "mediumblob", "longblob", "binary", "varbinary", "point", "geometry", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection", "geomcollection", "vector"];
     // Tables to exclude
     public $tables_to_exclude = ["wpsynchro_sync_list", "wpsynchro_file_population_list"];
 
@@ -139,6 +140,7 @@ class MasterData extends WPSynchroService
         }
         // MySQL version
         $result->sql_version = $wpdb->get_var("select VERSION()");
+        $result->database_name = $wpdb->get_var("SELECT DATABASE()");
         // WP Synchro plugin version
         $result->plugin_version = WPSYNCHRO_VERSION . " " . (\WPSynchro\Utilities\CommonFunctions::isPremiumVersion() ? 'PRO' : 'FREE');
         // WP version
@@ -263,35 +265,18 @@ class MasterData extends WPSynchroService
 
         // Show create table
         foreach ($tables_details as &$tb) {
-            $createsql = $wpdb->get_row('show create table `' . $tb->name . '`', ARRAY_N);
-            $createsql[1] = mb_convert_encoding($createsql[1], 'UTF-8', 'UTF-8');
-            $tb->create_table = $createsql[1];
-
-            // If it is a view, make sure we mark it as one and clean it up a bit
-            if (preg_match('#\CREATE[^\]]+\VIEW `#', $tb->create_table)) {
-                $cleaned_view_create = preg_replace('#\CREATE[^\]]+\VIEW `#', '', $tb->create_table);
-                $tb->create_table = "CREATE VIEW `" . $cleaned_view_create;
-                $tb->is_view = true;
-            }
-
-            // Clean up CREATE statement
-            $tb->create_table = $this->cleanUpCreateStatement($tb->create_table);
+            $this->loadTableDefinition($tb);
         }
 
-        // Get primary key (for faster data fetch)
+        // Get the key used to page through the data
         foreach ($tables_details as &$tb) {
-            $primarysql_key = $wpdb->get_results('SHOW KEYS FROM `' . $tb->name . '` WHERE Key_name = "PRIMARY"', ARRAY_N);
-            // Check if composite key
-            if ($primarysql_key && count($primarysql_key) > 1) {
-                // Primary key is composite, so we dont use it
-                $tb->primary_key_column = "";
-            } elseif (isset($primarysql_key[0][4])) {
-                $tb->primary_key_column = $primarysql_key[0][4];
-                if (!$this->isPrimaryIndexNumeric($tb->create_table, $tb->primary_key_column)) {
-                    $tb->primary_key_column = "";
-                }
-            } else {
-                $tb->primary_key_column = "";
+            $cursor_key = \WPSynchro\Database\DatabaseHelperFunctions::findCursorKey(
+                $wpdb->get_results('SHOW KEYS FROM `' . $tb->name . '`'),
+                $wpdb->get_results('SHOW FULL COLUMNS FROM `' . $tb->name . '`')
+            );
+            if ($cursor_key !== null) {
+                $tb->cursor_key_name = $cursor_key->name;
+                $tb->cursor_columns = $cursor_key->columns;
             }
         }
 
@@ -304,6 +289,20 @@ class MasterData extends WPSynchroService
         $result->tmptables_dbdetails = $table_tmptables_details;
 
         return $result;
+    }
+
+    public function loadTableDefinition(Table $table): void
+    {
+        global $wpdb;
+
+        $identifier = (new DatabaseHelperFunctions())->quoteIdentifier($table->name);
+        $definition = $wpdb->get_row('SHOW CREATE TABLE ' . $identifier, ARRAY_A);
+        $table->is_view = isset($definition['Create View']);
+        $statement = mb_convert_encoding($definition[$table->is_view ? 'Create View' : 'Create Table'] ?? '', 'UTF-8', 'UTF-8');
+
+        $table->create_table = $table->is_view
+            ? preg_replace('/^CREATE\s+.*?\bSQL SECURITY (?:DEFINER|INVOKER)\s+VIEW\s+/is', 'CREATE VIEW ', $statement, 1)
+            : $this->cleanUpCreateStatement($statement);
     }
 
     /**
@@ -324,6 +323,20 @@ class MasterData extends WPSynchroService
     }
 
 
+    public static function getFileMigrationHomeDirectory(): string
+    {
+        $document_root = $_SERVER['DOCUMENT_ROOT'] ?? '';
+        $document_root = $document_root === '' ? false : realpath($document_root);
+        if ($document_root === false) {
+            return '';
+        }
+
+        $home_url = is_multisite() ? network_site_url('/') : home_url('/');
+        $home_path = parse_url($home_url, PHP_URL_PATH) ?: '/';
+        $common = new CommonFunctions();
+        return untrailingslashit(untrailingslashit($common->fixPath($document_root)) . $common->fixPath($home_path));
+    }
+
     /**
      *  Get file details data
      */
@@ -334,14 +347,7 @@ class MasterData extends WPSynchroService
         $result = new \stdClass();
 
         // Web root
-        $documentroot = untrailingslashit($commonfunctions->fixPath(realpath($_SERVER['DOCUMENT_ROOT'])));
-        if (is_multisite()) {
-            $homeurl = parse_url(network_site_url('/'));
-        } else {
-            $homeurl = parse_url(home_url('/'));
-        }
-        $pathcomponent = $commonfunctions->fixPath($homeurl['path']);
-        $home_dir = untrailingslashit($documentroot . $pathcomponent);
+        $home_dir = self::getFileMigrationHomeDirectory();
 
         $result->files_home_dir_readwrite = static::checkReadWriteOnDir($home_dir);
         $result->files_home_dir = $home_dir;
@@ -444,6 +450,7 @@ class MasterData extends WPSynchroService
     public function extractColumnsTypeFromSQLCreate($sqlcreate)
     {
         $columns = new TableColumns();
+        $columns->fixed_point_columns_are_numeric = true;
 
         $lines = explode("\n", $sqlcreate);
         foreach ($lines as $line) {
@@ -524,33 +531,6 @@ class MasterData extends WPSynchroService
         }
 
         return $columns;
-    }
-
-    /**
-     *  Function to determine if primary index is numeric
-     */
-    public function isPrimaryIndexNumeric($sqlcreate, $column)
-    {
-        if ($column == "") {
-            return false;
-        }
-
-        $lines = explode("\n", $sqlcreate);
-        $column = '`' . $column . '`';
-        foreach ($lines as $line) {
-            if (strpos($line, $column) > -1) {
-                $parts = explode("`", $line);
-                $col_part = trim($parts[2]);
-                $col_parts = explode(" ", $col_part);
-
-                foreach ($this->numeric_column_types as $num_col_type) {
-                    if (strpos($col_parts[0], $num_col_type) > -1) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
     }
 
     /**

@@ -37,7 +37,7 @@ class Migrate extends WPSynchroService
         $migrate->setup($migration_id, $job_id);
 
         // If we should restart a failed migration and try to continue
-        if ($migration_restart) {
+        if ($migration_restart && $migrate->migration !== null) {
             $migrate->attemptMigrationResume();
         }
 
